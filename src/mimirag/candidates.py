@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Protocol
 
 from .embeddings import normalize
@@ -126,18 +127,30 @@ class CandidateIndex:
         limit: int = 10,
         depth: int = 100,
         constant: float = 60,
+        dense_weight: float | None = None,
         compact: bool = False,
         **filters: Any,
     ) -> dict[str, Any]:
         """Reciprocal-rank fusion of the top `depth` lexical and dense candidates.
 
         `identity` is the unfiltered inventory the vectors were computed for.
+        `dense_weight` in [0, 1] weights the channels as (1 - w) lexical and w dense;
+        omitted, both channels have weight one.
         """
         if type(limit) is not int or not 1 <= limit <= depth:
             raise MimiRAGError('Hybrid limit must be 1..depth')
+        weights = None
+        if dense_weight is not None:
+            if not math.isfinite(dense_weight) or not 0 <= dense_weight <= 1:
+                raise MimiRAGError('Dense weight must be finite and in [0, 1]')
+            weights = [1 - dense_weight, dense_weight]
         lexical = self.lexical(query, limit=depth, **filters)
         dense = self.dense(embedder.embed(query, query=True), vectors, identity=identity, limit=depth, **filters)
         if lexical['identity'] != dense['identity']:
             raise MimiRAGError('Inventory changed during ranking')
-        fused = rrf([[key for key, _ in lexical['ranking']], [key for key, _ in dense['ranking']]], constant=constant)
+        fused = rrf(
+            [[key for key, _ in lexical['ranking']], [key for key, _ in dense['ranking']]],
+            constant=constant,
+            weights=weights,
+        )
         return self.render([key for key, _ in fused[:limit]], identity=dense['identity'], compact=compact, **filters)

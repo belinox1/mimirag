@@ -189,6 +189,30 @@ def test_hybrid_fuses_lexical_and_dense_into_resolvable_packet(lamp):
     assert [item['locator']['source'] for item in filtered['evidence']] == ['glass']
 
 
+def test_weighted_hybrid_gives_dense_its_weight(lamp):
+    embedder = Axis()
+    inventory = lamp.inventory()
+    identity = inventory['identity']
+    key = {item['locator']['source']: key for key, item in inventory['items'].items()}
+    vectors = lamp.embed(embedder)
+    # Make the channels disagree: lexical ranks oil before lantern, dense lantern before oil.
+    vectors[key['lantern']] = [1.0, 0.0, 0.0, 0.1]
+    vectors[key['oil']] = [1.0, 1.0, 1.0, 0.1]
+    assert [k for k, _ in lamp.lexical('oil')['ranking']] == [key['oil'], key['lantern']]
+
+    def sources(**weight):
+        packet = lamp.hybrid('oil', embedder=embedder, vectors=vectors, identity=identity, **weight)
+        return [item['locator']['source'] for item in packet['evidence']]
+
+    assert sources(dense_weight=0.75) == ['lantern', 'oil', 'glass']
+    assert sources(dense_weight=0.25) == ['oil', 'lantern', 'glass']
+    # Equal weights tie oil and lantern; the tie breaks by node ID, as unweighted RRF does.
+    assert sources() == sources(dense_weight=0.5)
+    for weight in (-0.1, 1.1, float('nan')):
+        with pytest.raises(MimiRAGError, match='Dense weight'):
+            lamp.hybrid('oil', embedder=embedder, vectors=vectors, identity=identity, dense_weight=weight)
+
+
 def test_hybrid_refuses_stale_or_mismatched_vectors(lamp):
     embedder = Axis()
     vectors = lamp.embed(embedder)

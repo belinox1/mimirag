@@ -98,8 +98,9 @@ The evaluation package scores rankings without building an index:
    titles), use Porter stemming (`tokenizer='porter unicode61'`) or drop
    `stopwords` from questions; the defaults rank exactly as the index does.
    `rank_scored` also returns raw SQLite BM25 scores (smaller is better).
-   The pure `rrf(rankings, constant=...)` and `convex(lexical, dense, weight=...)`
-   helpers fuse caller-selected candidates. Convex inputs are higher-is-better
+   The pure `rrf(rankings, constant=..., weights=...)` and
+   `convex(lexical, dense, weight=...)` helpers fuse caller-selected candidates;
+   RRF weights are optional, one per channel. Convex inputs are higher-is-better
    (negate BM25), normalized per channel; these fusion helpers load no models.
 2. A reference case lists gold evidence (a quote, its source and an optional
    page or line range) and required facts (nuggets), each supported by one or
@@ -159,8 +160,9 @@ packet = candidates.hybrid('lantern maintenance', embedder=Keywords(), vectors=v
 ```
 
 `hybrid` fuses the top `depth` (default 100) lexical and dense candidates by
-reciprocal-rank fusion (`constant=60`) and renders the first `limit`. For other
-fusions, rank the channels yourself with `lexical(query, limit=...)` and
+reciprocal-rank fusion (`constant=60`) and renders the first `limit`;
+`dense_weight=w` weights the channels as `(1 - w)` lexical and `w` dense, and
+omitted, both have weight one. For other fusions, rank the channels yourself with `lexical(query, limit=...)` and
 `dense(query_vector, vectors, identity=...)`, check that both return the same
 `identity`, combine them with `rrf` or `convex` from `mimirag.evaluation.fusion`,
 and pass the chosen IDs to `render`. Any object with

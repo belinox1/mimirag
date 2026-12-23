@@ -8,20 +8,30 @@ import math
 from ..errors import MimiRAGError
 
 
-def rrf(rankings: Sequence[Sequence[str]], *, constant: float) -> list[tuple[str, float]]:
-    """Sum 1/(constant + one-based rank), breaking ties by node ID.
+def rrf(
+    rankings: Sequence[Sequence[str]], *, constant: float, weights: Sequence[float] | None = None
+) -> list[tuple[str, float]]:
+    """Sum weight/(constant + one-based rank), breaking ties by node ID.
 
-    Missing candidates contribute zero. Duplicate IDs within a channel are invalid.
-    Truncate each channel before calling; select the final evidence budget afterward.
+    `weights` gives one finite, non-negative weight per channel, not all zero;
+    omitted, every channel has weight one. Missing candidates contribute zero.
+    Duplicate IDs within a channel are invalid. Truncate each channel before
+    calling; select the final evidence budget afterward.
     """
     if not math.isfinite(constant) or constant <= 0:
         raise MimiRAGError('RRF constant must be finite and positive')
+    if weights is None:
+        weights = [1.0] * len(rankings)
+    elif len(weights) != len(rankings):
+        raise MimiRAGError('RRF needs one weight per ranking')
+    elif any(not math.isfinite(weight) or weight < 0 for weight in weights) or (rankings and not any(weights)):
+        raise MimiRAGError('RRF weights must be finite, non-negative and not all zero')
     scores: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights, strict=True):
         if len(set(ranking)) != len(ranking):
             raise MimiRAGError('Duplicate candidate ID')
         for rank, node in enumerate(ranking, 1):
-            scores[node] = scores.get(node, 0.0) + 1 / (constant + rank)
+            scores[node] = scores.get(node, 0.0) + weight / (constant + rank)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
