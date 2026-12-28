@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from dataclasses import dataclass
 import functools
 import json
+import math
 from typing import Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
@@ -41,19 +43,55 @@ def _refusals(function: F) -> F:
     return wrapper  # type: ignore[return-value]
 
 
+@dataclass(frozen=True)
+class CandidateSearch:
+    """Server option: only budgeted candidate search and citation resolution.
+
+    The server then exposes `search(query)` (reciprocal-rank fusion), `search_lexical(query)`
+    (BM25) and `resolve`, with no modes, limits or filters. Both searches return the
+    `CandidateIndex.budgeted` packet of their ranking: BM25's top 100, or the fusion of each
+    channel's top 100. The descriptions tell the calling agent when to use each search.
+    """
+
+    hybrid_description: str
+    lexical_description: str
+    dense_weight: float | None = None
+    body_cap: int = 8000
+    overhead_cap: int = 8000
+    max_items: int = 10
+
+    def __post_init__(self) -> None:
+        if not all(
+            isinstance(text, str) and text.strip() for text in (self.hybrid_description, self.lexical_description)
+        ):
+            raise MimiRAGError('Candidate search needs both tool descriptions')
+        if self.dense_weight is not None and (
+            type(self.dense_weight) not in (int, float)
+            or not math.isfinite(self.dense_weight)
+            or not 0 <= self.dense_weight <= 1
+        ):
+            raise MimiRAGError('Dense weight must be finite and in [0, 1]')
+        if any(type(value) is not int or value < 1 for value in (self.body_cap, self.overhead_cap, self.max_items)):
+            raise MimiRAGError('Budget caps must be positive integers')
+
+
 def create_server(
     index: Index,
     *,
     code: CodeRepository | None = None,
     embedder: Embedder | None = None,
     vectors: dict[str, list[float]] | None = None,
+    candidate_search: CandidateSearch | None = None,
 ) -> MCPServer:
     """Tools over `index`; code tools when `code` is given; hybrid search when vectors are given.
 
     `vectors` must cover the index's complete eligible inventory (see `CandidateIndex.embed`).
+    With `candidate_search`, only the tools it names are exposed; it needs vectors and no code.
     """
     if (embedder is None) != (vectors is None):
         raise MimiRAGError('Hybrid search needs both an embedder and vectors')
+    if candidate_search is not None and (vectors is None or code is not None):
+        raise MimiRAGError('Candidate search needs an embedder and vectors, and no code repository')
     candidates = CandidateIndex(index)
     identity = candidates.inventory()['identity'] if vectors is not None else None
     server = MCPServer(
@@ -64,6 +102,37 @@ def create_server(
             'locator, and call resolve to verify a citation against the current source.'
         ),
     )
+
+    def add_resolve() -> None:
+        @server.tool(annotations=READ_ONLY)
+        @_refusals
+        def resolve(locator: dict[str, Any]) -> dict[str, Any]:
+            """Verify a search locator against the current source and return the cited passage."""
+            return dict(index.resolve(locator))
+
+    if candidate_search is not None:
+        assert embedder is not None
+        assert vectors is not None
+        assert identity is not None
+        option = candidate_search
+        budget = dict(body_cap=option.body_cap, overhead_cap=option.overhead_cap, max_items=option.max_items)
+
+        @server.tool(name='search', description=option.hybrid_description, annotations=READ_ONLY)
+        @_refusals
+        def candidate_hybrid(query: str) -> dict[str, Any]:
+            fused = candidates.fusion(
+                query, embedder=embedder, vectors=vectors, identity=identity, dense_weight=option.dense_weight
+            )
+            return candidates.budgeted([key for key, _ in fused['ranking']], identity=fused['identity'], **budget)
+
+        @server.tool(name='search_lexical', description=option.lexical_description, annotations=READ_ONLY)
+        @_refusals
+        def candidate_lexical(query: str) -> dict[str, Any]:
+            ranked = candidates.lexical(query, limit=100)
+            return candidates.budgeted([key for key, _ in ranked['ranking']], identity=ranked['identity'], **budget)
+
+        add_resolve()
+        return server
 
     @server.tool(annotations=READ_ONLY)
     @_refusals
@@ -119,11 +188,7 @@ def create_server(
             until=until,
         )
 
-    @server.tool(annotations=READ_ONLY)
-    @_refusals
-    def resolve(locator: dict[str, Any]) -> dict[str, Any]:
-        """Verify a search locator against the current source and return the cited passage."""
-        return dict(index.resolve(locator))
+    add_resolve()
 
     if code is not None:
 

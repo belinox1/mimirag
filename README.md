@@ -121,7 +121,9 @@ An index built with an `admission` object or OCR settings must be served from
 Python with the same objects, `create_server(Index(..., admission=..., ocr=...))`;
 the command refuses OCR indexes and those whose admission stored metadata. `create_server(index, embedder=..., vectors=...)` also adds
 `mode="hybrid"` to `search` (see
-[candidate retrieval](docs/reference.md#candidate-retrieval-and-local-vectors)).
+[candidate retrieval](docs/reference.md#candidate-retrieval-and-local-vectors)); with
+`candidate_search=CandidateSearch(...)` the server exposes only budgeted fused and BM25
+searches and `resolve` (see [budgeted packets](docs/reference.md#budgeted-packets-and-candidate-only-serving)).
 
 ## Documentation
 

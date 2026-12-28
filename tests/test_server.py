@@ -12,7 +12,7 @@ from mimirag.candidates import CandidateIndex
 from mimirag.code import CodeRepository
 from mimirag.errors import MimiRAGError
 from mimirag.index import Index
-from mimirag.server import create_server, main
+from mimirag.server import CandidateSearch, create_server, main
 
 
 class Keywords:
@@ -151,3 +151,69 @@ def test_compact_search_round_trip(index, mode):
     assert [{**e, **b['sources'][e['source']]} for e in b['evidence']] == a['evidence']
     (resolved,) = call(server, ('resolve', dict(locator=b['evidence'][0]['locator'])))
     assert not resolved.is_error
+
+
+def test_candidate_search_option_exposes_only_budgeted_searches(index, tmp_path, git_repo):
+    embedder = Keywords()
+    vectors = CandidateIndex(index).embed(embedder)
+
+    def serve(**values):
+        option = CandidateSearch(hybrid_description='Fused search.', lexical_description='Keyword search.', **values)
+        return create_server(index, embedder=embedder, vectors=vectors, candidate_search=option)
+
+    def sources(result):
+        assert not result.is_error
+        assert result.structured_content['format'] == 'compact-v1'
+        return [e['locator']['source'] for e in result.structured_content['evidence']]
+
+    server = serve()
+    listed = tools(server)
+    assert set(listed) == {'search', 'search_lexical', 'resolve'}
+    assert listed['search'].description == 'Fused search.'
+    assert listed['search_lexical'].description == 'Keyword search.'
+    for name in ('search', 'search_lexical'):
+        assert set(listed[name].input_schema['properties']) == {'query'}
+        assert listed[name].annotations.read_only_hint
+
+    # The routes rank differently: BM25 puts glass first for 'oil glass', fusion oil.
+    fused, keyword, lantern, moded = call(
+        server,
+        ('search', dict(query='oil glass')),
+        ('search_lexical', dict(query='oil glass')),
+        ('search', dict(query='lantern')),
+        ('search', dict(query='oil glass', mode='lexical')),
+    )
+    assert sources(fused) == ['oil', 'glass']
+    assert sources(keyword) == ['glass', 'oil']
+    assert sources(lantern) == ['glass', 'oil']
+    # The schema has only `query`; an undeclared argument cannot switch the route.
+    assert moded.structured_content == fused.structured_content
+    # The dense weight reaches the fused route only: all weight on dense puts oil first for 'lantern'.
+    weighted, weighted_keyword = call(
+        serve(dense_weight=1.0), ('search', dict(query='lantern')), ('search_lexical', dict(query='lantern'))
+    )
+    assert sources(weighted) == ['oil', 'glass']
+    assert sources(weighted_keyword) == ['glass']
+    (capped,) = call(serve(max_items=1), ('search', dict(query='oil glass')))
+    assert sources(capped) == ['oil']
+    (resolved,) = call(server, ('resolve', dict(locator=fused.structured_content['evidence'][0]['locator'])))
+    assert not resolved.is_error
+
+    option = CandidateSearch(hybrid_description='a', lexical_description='b')
+    repo, commit = git_repo({'src/lamp.py': 'x = 1\n'})
+    code = CodeRepository(tmp_path, dict(repo=repo.name, version=commit, scope=['src/']), qualification='Fixture')
+    for kwargs in (dict(), dict(embedder=embedder, vectors=vectors, code=code)):
+        with pytest.raises(MimiRAGError, match='Candidate search'):
+            create_server(index, candidate_search=option, **kwargs)
+    invalid = [
+        dict(hybrid_description=' '),
+        dict(dense_weight=1.5),
+        dict(dense_weight=float('nan')),
+        dict(dense_weight=True),
+        dict(body_cap=0),
+        dict(overhead_cap=True),
+        dict(max_items=2.0),
+    ]
+    for values in invalid:
+        with pytest.raises(MimiRAGError):
+            CandidateSearch(**{**dict(hybrid_description='a', lexical_description='b'), **values})

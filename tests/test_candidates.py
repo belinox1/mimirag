@@ -1,3 +1,5 @@
+import json
+
 from helpers import source
 import pytest
 
@@ -239,3 +241,55 @@ def test_compact_render_keeps_citations_and_default(many_candidates):
     for old, new in zip(full['evidence'], compact['evidence'], strict=True):
         assert {**new, **compact['sources'][new['source']]} == old
         assert candidate.index.resolve(new['locator'])['evidence'][0]['excerpt'] == new['excerpt']
+
+
+def test_budgeted_packet_is_the_longest_fitting_prefix(many_candidates):
+    candidate = many_candidates
+    ranking = candidate.lexical('lantern', limit=100)
+    identity = ranking['identity']
+    ids = [key for key, _ in ranking['ranking']]
+    excerpts = candidate.inventory()['items']
+    size = {key: len(item['excerpt']) for key, item in excerpts.items()}
+
+    packet = candidate.budgeted(ids, identity=identity)
+    assert packet == candidate.render(ids[:10], identity=identity, compact=True)
+    assert len(candidate.budgeted(ids, identity=identity, max_items=3)['evidence']) == 3
+
+    three = sum(size[key] for key in ids[:3])
+    assert len(candidate.budgeted(ids, identity=identity, body_cap=three)['evidence']) == 3
+    assert len(candidate.budgeted(ids, identity=identity, body_cap=three - 1)['evidence']) == 2
+    # A prefix, not a packing: an item that does not fit ends the packet even if a later one would fit.
+    long, short = max(ids, key=lambda key: size[key]), min(ids, key=lambda key: size[key])
+    assert size[long] > size[short]
+    assert candidate.budgeted([long, short], identity=identity, body_cap=size[short])['evidence'] == []
+
+    def overhead(selection):
+        rendered = candidate.render(selection, identity=identity, compact=True)
+        text = json.dumps(rendered, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        return len(text) - sum(len(item['excerpt']) for item in rendered['evidence'])
+
+    empty, one, two = overhead([]), overhead(ids[:1]), overhead(ids[:2])
+    assert empty < one < two
+    assert len(candidate.budgeted(ids[:2], identity=identity, overhead_cap=two)['evidence']) == 2
+    assert len(candidate.budgeted(ids[:2], identity=identity, overhead_cap=two - 1)['evidence']) == 1
+    assert candidate.budgeted(ids[:2], identity=identity, overhead_cap=empty)['evidence'] == []
+    with pytest.raises(MimiRAGError, match='even when empty'):
+        candidate.budgeted(ids, identity=identity, overhead_cap=empty - 1)
+    for item in packet['evidence']:
+        assert candidate.index.resolve(item['locator'])['evidence'][0]['excerpt'] == item['excerpt']
+    for cap in (0, -1, True, 1.5):
+        with pytest.raises(MimiRAGError, match='positive integers'):
+            candidate.budgeted(ids, identity=identity, body_cap=cap)
+    with pytest.raises(MimiRAGError):
+        candidate.budgeted(ids, identity='stale')
+
+
+def test_fusion_is_the_ranking_hybrid_renders(lamp):
+    embedder = Axis()
+    identity = lamp.inventory()['identity']
+    vectors = lamp.embed(embedder)
+    for weight in (None, 0.75):
+        fused = lamp.fusion('oil', embedder=embedder, vectors=vectors, identity=identity, dense_weight=weight)
+        ids = [key for key, _ in fused['ranking']]
+        packet = lamp.hybrid('oil', embedder=embedder, vectors=vectors, identity=identity, dense_weight=weight)
+        assert packet == lamp.render(ids[:10], identity=fused['identity'])

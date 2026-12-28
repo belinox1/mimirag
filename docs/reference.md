@@ -162,7 +162,8 @@ packet = candidates.hybrid('lantern maintenance', embedder=Keywords(), vectors=v
 `hybrid` fuses the top `depth` (default 100) lexical and dense candidates by
 reciprocal-rank fusion (`constant=60`) and renders the first `limit`;
 `dense_weight=w` weights the channels as `(1 - w)` lexical and `w` dense, and
-omitted, both have weight one. For other fusions, rank the channels yourself with `lexical(query, limit=...)` and
+omitted, both have weight one. `fusion(...)` returns the ranking `hybrid` renders,
+with its identity, for callers that select the evidence themselves. For other fusions, rank the channels yourself with `lexical(query, limit=...)` and
 `dense(query_vector, vectors, identity=...)`, check that both return the same
 `identity`, combine them with `rrf` or `convex` from `mimirag.evaluation.fusion`,
 and pass the chosen IDs to `render`. Any object with
@@ -327,3 +328,27 @@ each evidence item's `source` becomes that ID. All other item and packet fields,
 including full citation locators and context, remain unchanged. References are local
 to the packet. Reconstruct a full item by merging its source-table entry into it.
 Pass the unchanged locator to `resolve`. Conflicting metadata for one ID is refused.
+
+### Budgeted packets and candidate-only serving
+
+`CandidateIndex.budgeted(ids, identity=..., body_cap=8000, overhead_cap=8000, max_items=10)`
+renders the longest prefix of a ranking that fits an evidence budget, as a `compact-v1`
+packet:
+- **Item cap.** At most `max_items` items are considered.
+- **Body cap.** Items are taken in order until the next excerpt would push the summed excerpt
+  characters past `body_cap`. A later, shorter item is not substituted.
+- **Overhead cap.** Trailing items are then dropped until the characters outside excerpts are at
+  most `overhead_cap`. They are counted on canonical JSON: sorted keys, no whitespace, non-ASCII
+  kept.
+- **Refusal.** A budget that even the empty packet exceeds is refused.
+
+`create_server(index, embedder=..., vectors=..., candidate_search=CandidateSearch(...))` exposes
+only three tools:
+- `search(query)`: reciprocal-rank fusion, weighted by the option's `dense_weight` if it is set;
+- `search_lexical(query)`: BM25;
+- `resolve`.
+
+The two searches have no modes, limits or filters. Each returns the budgeted packet of its ranking:
+BM25's top 100, or the fusion of each channel's top 100. The option's `body_cap`, `overhead_cap`
+and `max_items` (default 8000, 8000 and 10) set the budget. The caller supplies both tool descriptions, which tell the agent when to use
+each search. The option needs vectors and refuses a code repository.
